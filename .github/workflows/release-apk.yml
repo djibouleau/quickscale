@@ -1,0 +1,140 @@
+name: Release APK
+
+on:
+  push:
+    branches: [master, main]
+    tags: ['v*']
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build release APK
+    runs-on: ubuntu-latest
+
+    # Only needed by the tag step, which attaches the APKs to the release.
+    permissions:
+      contents: write
+
+    # Promoted to job level so the steps below can test it in `if:` — a secret
+    # set as step-level env isn't visible to that same step's condition.
+    env:
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # AGP 9 / Gradle 9 need a JDK 17 or newer toolchain; the app itself
+      # compiles against 17 (see android/app/build.gradle.kts).
+      - name: Set up JDK
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.1
+          channel: stable
+          cache: true
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      # Without these secrets the build still runs and falls back to debug
+      # keys, so forks and PRs are not blocked — the APK just isn't
+      # distributable. See the signing notes in the README.
+      - name: Restore signing keystore
+        if: env.KEYSTORE_BASE64 != ''
+        env:
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+        run: |
+          # The keystore lands outside the workspace so it can't be swept into
+          # an artifact; key.properties is gitignored and only names its path.
+          keystore="$RUNNER_TEMP/upload-keystore.jks"
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          cat > android/key.properties <<EOF
+          storeFile=$keystore
+          storePassword=$STORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      # Errors block the build; the repo's existing infos and warnings don't.
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      # Per-ABI first. Nearly all of the APK is native libraries, so a
+      # universal build carries architectures any given phone will never run.
+      - name: Build per-ABI APKs
+        run: flutter build apk --release --split-per-abi
+
+      # Still worth having: one file that installs anywhere, for anyone who
+      # doesn't want to work out which ABI their phone is.
+      - name: Build universal APK
+        run: flutter build apk --release
+
+      - name: Collect and name the APKs
+        id: apks
+        run: |
+          version=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d+ -f1)
+          out=build/app/outputs/flutter-apk
+          mkdir -p dist
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            cp "$out/app-$abi-release.apk" "dist/quickscale-$version-$abi.apk"
+          done
+          cp "$out/app-release.apk" "dist/quickscale-$version-universal.apk"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          ls -lh dist/
+
+      # Informational: shows whether the real upload key or the debug key was
+      # used. Never fails the build.
+      - name: Report signing certificate
+        run: |
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -r | head -1)
+          if [ -n "$apksigner" ]; then
+            "$apksigner" verify --print-certs \
+              "dist/quickscale-${{ steps.apks.outputs.version }}-arm64-v8a.apk" \
+              | grep -i "DN:" || true
+          fi
+        continue-on-error: true
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: apks-${{ steps.apks.outputs.version }}-${{ github.sha }}
+          path: dist/*.apk
+          if-no-files-found: error
+
+      - name: Attach APKs to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.apk
+          generate_release_notes: true
+          body: |
+            ### Install
+
+            Download **`quickscale-${{ steps.apks.outputs.version }}-arm64-v8a.apk`** — that's the
+            right build for essentially every phone sold since 2015. Pick
+            `armeabi-v7a` for an older 32-bit device, `x86_64` for an emulator,
+            or `universal` if you'd rather not think about it.
+
+            Android will ask you to allow installation from an unknown source,
+            since this isn't distributed through the Play Store.
+
+            Bluetooth must be on; the app needs the nearby-devices permission to
+            hear the scale. It never asks for network access.

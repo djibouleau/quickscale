@@ -1,0 +1,18 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <!-- Transparent foreground for Android adaptive icons. Glyph kept well
+       inside the centre safe zone and scaled for margin. -->
+  <g transform="translate(512 512) scale(0.9) translate(-512 -526)">
+    <g fill="none" stroke="#FFFFFF" stroke-linecap="round">
+      <path d="M 292 636 A 220 220 0 0 1 732 636" stroke-width="46"/>
+      <g stroke-width="16">
+        <line x1="292" y1="636" x2="252" y2="636"/>
+        <line x1="357" y1="481" x2="329" y2="453"/>
+        <line x1="512" y1="416" x2="512" y2="376"/>
+        <line x1="667" y1="481" x2="695" y2="453"/>
+        <line x1="732" y1="636" x2="772" y2="636"/>
+      </g>
+      <line x1="512" y1="636" x2="611" y2="470" stroke-width="34"/>
+    </g>
+    <circle cx="512" cy="636" r="40" fill="#FFFFFF"/>
+  </g>
+</svg>
